@@ -243,11 +243,13 @@ const UserManagement = () => {
             return sum + getSessionDuration(s);
           }, 0);
           const summaryTotalSeconds = Number(user.totalTimeSpent);
-          const totalTimeSpent = summaryTotalSeconds > 0
-            ? (user.totalTimeFormatted && user.totalTimeFormatted !== '0s'
-              ? user.totalTimeFormatted
-              : formatTime(summaryTotalSeconds))
-            : formatTime(totalSessionSeconds);
+          const safeSummarySeconds = Number.isFinite(summaryTotalSeconds) && summaryTotalSeconds > 0
+            ? summaryTotalSeconds
+            : 0;
+          // Today's column is the sum of sessions in the selected range.
+          // The summary total can lag behind those sessions, so never show a total smaller than them.
+          const totalSeconds = Math.max(safeSummarySeconds, totalSessionSeconds, rangeSeconds);
+          const totalTimeSpent = formatTime(totalSeconds);
 
           // Check if user is in pending approvals (match by mobile, email, or id)
           const pendingUser = Array.isArray(pendingJson) ? 

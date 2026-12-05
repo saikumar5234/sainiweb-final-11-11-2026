@@ -343,6 +343,81 @@ function TableView({ user }) {
     }
   };
 
+  const tableWrapRef = useRef(null);
+  const reorderDragRef = useRef({
+    active: false,
+    clientY: 0,
+    frame: 0,
+    onDragOver: null,
+  });
+
+  const stopReorderAutoScroll = useCallback(() => {
+    const drag = reorderDragRef.current;
+    drag.active = false;
+    if (drag.frame) {
+      cancelAnimationFrame(drag.frame);
+      drag.frame = 0;
+    }
+    if (drag.onDragOver) {
+      document.removeEventListener('dragover', drag.onDragOver);
+      drag.onDragOver = null;
+    }
+  }, []);
+
+  const startReorderAutoScroll = useCallback((clientY) => {
+    const drag = reorderDragRef.current;
+    drag.active = true;
+    if (typeof clientY === 'number' && clientY > 0) {
+      drag.clientY = clientY;
+    }
+
+    if (!drag.onDragOver) {
+      drag.onDragOver = (event) => {
+        if (!reorderDragRef.current.active) return;
+        if (typeof event.clientY === 'number' && event.clientY > 0) {
+          reorderDragRef.current.clientY = event.clientY;
+        }
+      };
+      document.addEventListener('dragover', drag.onDragOver);
+    }
+
+    const step = () => {
+      if (!reorderDragRef.current.active) return;
+      const y = reorderDragRef.current.clientY;
+      const edge = 140;
+      const maxSpeed = 32;
+      const viewHeight = window.innerHeight;
+      let delta = 0;
+      if (y > 0 && y < edge) {
+        delta = -Math.max(8, Math.round(((edge - y) / edge) * maxSpeed));
+      } else if (y > viewHeight - edge) {
+        delta = Math.max(8, Math.round(((y - (viewHeight - edge)) / edge) * maxSpeed));
+      }
+      if (delta) {
+        const scrollingRoot = document.scrollingElement || document.documentElement;
+        if (scrollingRoot) scrollingRoot.scrollTop += delta;
+        const container = tableWrapRef.current?.querySelector?.('.MuiTableContainer-root');
+        if (container && container.scrollHeight > container.clientHeight + 4) {
+          container.scrollTop += delta;
+        }
+      }
+      reorderDragRef.current.frame = requestAnimationFrame(step);
+    };
+
+    if (!drag.frame) {
+      drag.frame = requestAnimationFrame(step);
+    }
+  }, []);
+
+  useEffect(() => {
+    const onDragEnd = () => stopReorderAutoScroll();
+    document.addEventListener('dragend', onDragEnd);
+    return () => {
+      document.removeEventListener('dragend', onDragEnd);
+      stopReorderAutoScroll();
+    };
+  }, [stopReorderAutoScroll]);
+
   useEffect(() => {
     fetchProducts();
     fetchCategories();
@@ -2112,6 +2187,7 @@ function TableView({ user }) {
           </Button>
         </Box>
       )}
+      <Box ref={tableWrapRef}>
       <MaterialReactTable
         key={i18n.language}
         columns={columns}
@@ -2169,9 +2245,18 @@ function TableView({ user }) {
               cursor: 'grabbing',
             },
           },
+          onDragStart: (event) => {
+            startReorderAutoScroll(event.clientY);
+          },
+          onDrag: (event) => {
+            if (typeof event.clientY === 'number' && event.clientY > 0) {
+              reorderDragRef.current.clientY = event.clientY;
+            }
+          },
           onDragEnd: () => {
             const { draggingRow, hoveredRow } = table.getState();
             const sourceRow = draggingRow || row;
+            stopReorderAutoScroll();
             if (sourceRow && hoveredRow && sourceRow.id !== hoveredRow.id) {
               handleRowDrop(sourceRow, hoveredRow);
             }
@@ -2286,6 +2371,7 @@ function TableView({ user }) {
           </Box>
         )}
       />
+      </Box>
       <Dialog open={deleteDialogOpen} onClose={() => setDeleteDialogOpen(false)} PaperProps={{ sx: { borderRadius: '10px', boxShadow: 2 } }}>
         <DialogTitle sx={{ fontWeight: 700, color: 'primary.main', fontSize: 22 }}>Delete Product</DialogTitle>
         <DialogContent>Are you sure you want to delete this product?</DialogContent>

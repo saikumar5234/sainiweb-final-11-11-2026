@@ -20,6 +20,37 @@ const formatTime = (seconds) => {
 
 const formatDate = (date) => format(date, 'dd/MM/yyyy');
 
+const toLocalDateStr = (date) => {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
+// Range ends on the selected date and looks backward (past week / past month).
+const getRangeBounds = (targetDate, range) => {
+  const endDate = new Date(targetDate);
+  endDate.setHours(0, 0, 0, 0);
+  const startDate = new Date(endDate);
+  switch (range) {
+    case '1w':
+      startDate.setDate(startDate.getDate() - 6);
+      break;
+    case '1m':
+      startDate.setMonth(startDate.getMonth() - 1);
+      break;
+    case '3m':
+      startDate.setMonth(startDate.getMonth() - 3);
+      break;
+    case '6m':
+      startDate.setMonth(startDate.getMonth() - 6);
+      break;
+    default:
+      break;
+  }
+  return { startDate, endDate };
+};
+
 const UserManagement = () => {
   // Load approval status from localStorage on mount
   const [approvalStatus, setApprovalStatus] = useState(() => {
@@ -93,41 +124,10 @@ const UserManagement = () => {
         console.warn('Could not fetch pending approvals:', pendingErr);
       }
 
-      // Calculate date range based on selected date and range
-        const startDate = new Date(targetDate);
-        const endDate = new Date(targetDate);
-        
-        // Adjust end date based on range
-        switch (range) {
-          case '1d':
-            // Single day - start and end date are the same
-            break;
-          case '1w':
-            // 7 days from selected date
-            endDate.setDate(startDate.getDate() + 6);
-            break;
-          case '1m':
-            // 1 month from selected date
-            endDate.setMonth(startDate.getMonth() + 1);
-            endDate.setDate(startDate.getDate() - 1);
-            break;
-          case '3m':
-            // 3 months from selected date
-            endDate.setMonth(startDate.getMonth() + 3);
-            endDate.setDate(startDate.getDate() - 1);
-            break;
-          case '6m':
-            // 6 months from selected date
-            endDate.setMonth(startDate.getMonth() + 6);
-            endDate.setDate(startDate.getDate() - 1);
-            break;
-          default:
-            break;
-        }
-
-        // Format dates for comparison (YYYY-MM-DD)
-        const startDateStr = startDate.toISOString().split('T')[0];
-        const endDateStr = endDate.toISOString().split('T')[0];
+      // Selected date is the end of the range. 1W/1M/3M/6M look backward from it.
+        const { startDate, endDate } = getRangeBounds(targetDate, range);
+        const startDateStr = toLocalDateStr(startDate);
+        const endDateStr = toLocalDateStr(endDate);
 
         console.log(`Filtering sessions from ${startDateStr} to ${endDateStr} for range: ${range}`);
 
@@ -451,15 +451,7 @@ const UserManagement = () => {
   // Function to download table data as Excel
   const handleDownloadExcel = () => {
     try {
-      // Calculate date range
-      const endDate = new Date(selectedDate);
-      switch (selectedRange) {
-        case '1w': endDate.setDate(endDate.getDate() + 6); break;
-        case '1m': endDate.setMonth(endDate.getMonth() + 1); endDate.setDate(endDate.getDate() - 1); break;
-        case '3m': endDate.setMonth(endDate.getMonth() + 3); endDate.setDate(endDate.getDate() - 1); break;
-        case '6m': endDate.setMonth(endDate.getMonth() + 6); endDate.setDate(endDate.getDate() - 1); break;
-        default: break;
-      }
+      const { startDate, endDate } = getRangeBounds(selectedDate, selectedRange);
       
       // Generate date string for filename
       const dateStr = new Date().toISOString().split('T')[0];
@@ -511,7 +503,7 @@ const UserManagement = () => {
       const wb = XLSX.utils.book_new();
       
       // Add metadata rows (title and date range)
-      const dateRangeText = `Date Range: ${formatDate(selectedDate)}${selectedRange !== '1d' ? ` - ${formatDate(endDate)}` : ''} (${selectedRange.toUpperCase()})`;
+      const dateRangeText = `Date Range: ${formatDate(startDate)}${selectedRange !== '1d' ? ` - ${formatDate(endDate)}` : ''} (${selectedRange.toUpperCase()})`;
       const metadata = [
         ['User Management Report'],
         [dateRangeText],
@@ -772,21 +764,11 @@ const UserManagement = () => {
       <Box sx={{ mb: 2, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 2 }}>
         <Box sx={{ p: 2, backgroundColor: 'background.paper', borderRadius: 1, border: '1px solid', borderColor: 'divider', flex: 1 }}>
           <Typography variant="body2" color="text.secondary">
-            <strong>Showing data for:</strong> {formatDate(selectedDate)}
-            {selectedRange !== '1d' && (
-              <span> to {(() => {
-                const endDate = new Date(selectedDate);
-                switch (selectedRange) {
-                  case '1w': endDate.setDate(endDate.getDate() + 6); break;
-                  case '1m': endDate.setMonth(endDate.getMonth() + 1); endDate.setDate(endDate.getDate() - 1); break;
-                  case '3m': endDate.setMonth(endDate.getMonth() + 3); endDate.setDate(endDate.getDate() - 1); break;
-                  case '6m': endDate.setMonth(endDate.getMonth() + 6); endDate.setDate(endDate.getDate() - 1); break;
-                  default: break;
-                }
-                return formatDate(endDate);
-              })()}
-            </span>
-            )}
+            <strong>Showing data for:</strong> {(() => {
+              const { startDate, endDate } = getRangeBounds(selectedDate, selectedRange);
+              if (selectedRange === '1d') return formatDate(endDate);
+              return `${formatDate(startDate)} to ${formatDate(endDate)}`;
+            })()}
             <span style={{ marginLeft: 8, color: 'primary.main', fontWeight: 'bold' }}>
               ({selectedRange.toUpperCase()} range)
             </span>

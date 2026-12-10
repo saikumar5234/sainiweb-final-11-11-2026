@@ -2,6 +2,7 @@
 // Use VITE_BACKEND_URL if set, otherwise production API
 export const BACKEND_BASE_URL =
   import.meta.env.VITE_BACKEND_URL || 'https://api.sainidryfruits.com';
+  // import.meta.env.VITE_BACKEND_URL || 'http://10.238.44.124:8080';
 // Translation API configuration
 export const TRANSLATION_CONFIG = {
   // Google Translate API (requires API key)

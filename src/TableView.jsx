@@ -30,9 +30,59 @@ import FormControl from '@mui/material/FormControl';
 import Select from '@mui/material/Select';
 import MenuItem from '@mui/material/MenuItem';
 import InputLabel from '@mui/material/InputLabel';
+import Chip from '@mui/material/Chip';
 import { useTranslation } from 'react-i18next';
-import { AreaChart, Area, ResponsiveContainer } from 'recharts';
+import { AreaChart, Area, YAxis } from 'recharts';
 import { useNavigate } from 'react-router-dom';
+
+const categoryRecordId = (category) => {
+  if (category == null || typeof category !== 'object') return '';
+  const id = category.id ?? category.categoryId;
+  return id == null || id === '' ? '' : String(id);
+};
+
+const categoryRecordName = (category) => {
+  if (category == null) return '';
+  if (typeof category === 'string' || typeof category === 'number') return String(category);
+  return category.name || category.categoryName || '';
+};
+
+const normalizeProductCategories = (product) => {
+  const raw = Array.isArray(product?.categories) ? product.categories : [];
+  const fromList = raw.map((item) => {
+    if (typeof item === 'string' || typeof item === 'number') {
+      return { id: '', name: String(item) };
+    }
+    return { id: categoryRecordId(item), name: categoryRecordName(item) };
+  }).filter((item) => item.name || item.id);
+  if (fromList.length) return fromList;
+  if (product?.category) return [{ id: '', name: String(product.category) }];
+  return [];
+};
+
+const selectedCategoryChipSx = {
+  bgcolor: '#2e7d32',
+  color: '#fff',
+  fontWeight: 700,
+};
+
+const categoryMenuProps = {
+  PaperProps: {
+    sx: {
+      '& .MuiMenuItem-root.Mui-selected': {
+        backgroundColor: '#66bb6a !important',
+        color: '#0d3b12',
+        fontWeight: 700,
+      },
+      '& .MuiMenuItem-root.Mui-selected:hover': {
+        backgroundColor: '#4caf50 !important',
+      },
+      '& .MuiMenuItem-root.Mui-selected.Mui-focusVisible': {
+        backgroundColor: '#4caf50 !important',
+      },
+    },
+  },
+};
 
 function TableView({ user }) {
   const [loading, setLoading] = useState(true);
@@ -48,7 +98,7 @@ function TableView({ user }) {
   const [rowToDelete, setRowToDelete] = useState(null);
   const [addDialogOpen, setAddDialogOpen] = useState(false);
   const [newProduct, setNewProduct] = useState({
-    category: '',
+    categoryIds: [],
     name: { en: '', hi: '', te: '' },
     description: { en: '', hi: '', te: '' },
     price: '',
@@ -88,7 +138,7 @@ function TableView({ user }) {
   const [editProductDialogOpen, setEditProductDialogOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState(null);
   const [editProductForm, setEditProductForm] = useState({
-    category: '',
+    categoryIds: [],
     name: { en: '', hi: '', te: '' },
     description: { en: '', hi: '', te: '' },
     price: ''
@@ -107,14 +157,6 @@ function TableView({ user }) {
   const [categories, setCategories] = useState([]);
   const [categoriesLoading, setCategoriesLoading] = useState(false);
   const [globalFilter, setGlobalFilter] = useState('');
-  // Get last selected category from localStorage or use empty string
-  const [lastSelectedCategory, setLastSelectedCategory] = useState(() => {
-    try {
-      return localStorage.getItem('lastSelectedCategory') || '';
-    } catch {
-      return '';
-    }
-  });
   useEffect(() => {
     const intervalId = window.setInterval(() => setCurrentTime(new Date()), 30_000);
     return () => window.clearInterval(intervalId);
@@ -217,8 +259,11 @@ function TableView({ user }) {
       return true;
     }
     
-    // Search in category
-    if (product.category && smartSearchMatch(String(product.category), searchValue)) {
+    const categoryText = [
+      product.category,
+      ...normalizeProductCategories(product).map((item) => item.name)
+    ].filter(Boolean).join(' ');
+    if (categoryText && smartSearchMatch(categoryText, searchValue)) {
       return true;
     }
     
@@ -269,8 +314,13 @@ function TableView({ user }) {
             isDisabled = true;
           }
 
+          const productCategories = normalizeProductCategories(p);
           return {
             ...p,
+            categories: productCategories,
+            categoryIds: Array.isArray(p.categoryIds) && p.categoryIds.length
+              ? p.categoryIds.map(String)
+              : productCategories.map((item) => item.id).filter(Boolean),
             imageUrls: p.imageIds || [],
             isDisabled,
           };
@@ -469,9 +519,9 @@ function TableView({ user }) {
           if (res.ok) {
             const hist = await res.json();
             histories[id] = hist.map(h => ({
-              date: h.changedAt ? h.changedAt.split('T')[0] : '',
-              price: h.price
-            })).slice(-10); // last 10 points
+              changedAt: h.changedAt,
+              price: Number(h.price)
+            })).filter(h => h.changedAt && !Number.isNaN(h.price));
           }
         } catch {}
       }));
@@ -803,17 +853,8 @@ function TableView({ user }) {
   }, []);
 
   const handleAddProductFieldChange = (field, value, imgIdx = null, lang = null) => {
-    // If category is being changed, save it to localStorage (async, non-blocking)
-    if (field === 'category' && value) {
-      setLastSelectedCategory(value);
-      // Use setTimeout to make localStorage non-blocking
-      setTimeout(() => {
-        try {
-          localStorage.setItem('lastSelectedCategory', value);
-        } catch (error) {
-          console.warn('Failed to save last selected category to localStorage:', error);
-        }
-      }, 0);
+    if (field === 'categoryIds') {
+      value = Array.isArray(value) ? value.map(String) : [];
     }
     
     // Immediate state update for immediate UI feedback
@@ -872,9 +913,21 @@ function TableView({ user }) {
     const productName = getLocalized(product.name);
     const productDescription = getLocalized(product.description);
 
+    const productCategories = normalizeProductCategories(product);
+    const categoryIds = (Array.isArray(product.categoryIds) && product.categoryIds.length
+      ? product.categoryIds.map(String)
+      : productCategories.map((item) => {
+          if (item.id) return item.id;
+          const match = categories.find((category) =>
+            categoryRecordName(category).toLowerCase() === item.name.toLowerCase()
+          );
+          return match ? categoryRecordId(match) : '';
+        })
+    ).filter(Boolean);
+
     setEditingProduct(product);
     setEditProductForm({
-      category: product.category || '',
+      categoryIds,
       name: {
         en: productName?.en || productName || '',
         hi: productName?.hi || '',
@@ -904,9 +957,11 @@ function TableView({ user }) {
         }));
       });
     } else {
-      // Use flushSync for category, price and other fields for immediate feedback
+      const nextValue = field === 'categoryIds'
+        ? (Array.isArray(value) ? value.map(String) : [])
+        : value;
       flushSync(() => {
-        setEditProductForm(prev => ({ ...prev, [field]: value }));
+        setEditProductForm(prev => ({ ...prev, [field]: nextValue }));
       });
     }
   };
@@ -1012,6 +1067,10 @@ function TableView({ user }) {
   // Handle update product
   const handleUpdateProduct = async () => {
     if (!editingProduct || !editingProduct.id) return;
+    if (!editProductForm.categoryIds?.length) {
+      alert('Please select at least one category');
+      return;
+    }
     setConfirmUpdateProductOpen(true);
   };
 
@@ -1024,7 +1083,7 @@ function TableView({ user }) {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          category: editProductForm.category,
+          categoryIds: editProductForm.categoryIds.map((id) => Number(id)),
           nameJson: JSON.stringify(editProductForm.name),
           descriptionJson: JSON.stringify(editProductForm.description)
         })
@@ -1034,7 +1093,7 @@ function TableView({ user }) {
       setEditProductDialogOpen(false);
       setEditingProduct(null);
       setEditProductForm({
-        category: '',
+        categoryIds: [],
         name: { en: '', hi: '', te: '' },
         description: { en: '', hi: '', te: '' },
         price: ''
@@ -1050,7 +1109,7 @@ function TableView({ user }) {
     setEditProductDialogOpen(false);
     setEditingProduct(null);
     setEditProductForm({
-      category: '',
+      categoryIds: [],
       name: { en: '', hi: '', te: '' },
       description: { en: '', hi: '', te: '' },
       price: ''
@@ -1058,9 +1117,8 @@ function TableView({ user }) {
   };
 
   const handleAddProduct = async () => {
-    // Validate that category is selected
-    if (!newProduct.category || newProduct.category.trim() === '') {
-      alert('Please select a category before adding the product');
+    if (!newProduct.categoryIds?.length) {
+      alert('Please select at least one category before adding the product');
       return;
     }
     setConfirmAddProductOpen(true);
@@ -1075,7 +1133,7 @@ function TableView({ user }) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          category: newProduct.category,
+          categoryIds: newProduct.categoryIds.map((id) => Number(id)),
           name: newProduct.name, // Send complete multilingual object
           description: newProduct.description, // Send complete multilingual object
           price: parseFloat(newProduct.price)
@@ -1137,16 +1195,6 @@ function TableView({ user }) {
           setAddImageUploading(false);
         }
         
-        // Save the category to localStorage after successful product creation
-        if (newProduct.category) {
-          setLastSelectedCategory(newProduct.category);
-          try {
-            localStorage.setItem('lastSelectedCategory', newProduct.category);
-          } catch (error) {
-            console.warn('Failed to save last selected category to localStorage:', error);
-          }
-        }
-        
         // Close dialog and reset form after successful product creation
         setAddDialogOpen(false);
         setNewProductId(null);
@@ -1156,9 +1204,8 @@ function TableView({ user }) {
         setPendingNewProductImages([]);
         setAddImageUploadSuccess(false);
         setAddImageUploadError("");
-        // Reset form but keep the last selected category
         setNewProduct({
-          category: lastSelectedCategory || '', // Preserve last selected category
+          categoryIds: [],
           name: { en: '', hi: '', te: '' },
           description: { en: '', hi: '', te: '' },
           price: '',
@@ -1508,9 +1555,8 @@ function TableView({ user }) {
     setPendingNewProductImages([]);
     setAddImageUploadSuccess(false);
     setAddImageUploadError("");
-    // Reset form but keep the last selected category
     setNewProduct({
-      category: lastSelectedCategory || '', // Preserve last selected category
+      categoryIds: [],
       name: { en: '', hi: '', te: '' },
       description: { en: '', hi: '', te: '' },
       price: '',
@@ -1589,10 +1635,13 @@ function TableView({ user }) {
   const getDateRange = (days) => {
     const dates = [];
     const today = new Date();
+    today.setHours(0, 0, 0, 0);
     for (let i = days - 1; i >= 0; i--) {
       const d = new Date(today);
       d.setDate(today.getDate() - i);
-      dates.push(d.toISOString().split('T')[0]);
+      const month = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      dates.push(`${d.getFullYear()}-${month}-${day}`);
     }
     return dates;
   };
@@ -1736,40 +1785,47 @@ function TableView({ user }) {
       {
         accessorKey: 'imageUrls',
         header: 'Images',
-        Cell: ({ cell, row }) => {
-          if (!editMode) {
-            // View mode: show icon and text with tooltip
-            return (
-              <Tooltip title="View Images">
+        size: 160,
+        minSize: 150,
+        grow: false,
+        muiTableHeadCellProps: { align: 'center' },
+        muiTableBodyCellProps: {
+          align: 'center',
+          sx: { verticalAlign: 'middle' },
+        },
+        Cell: ({ row }) => {
+          const isView = !editMode;
+          return (
+            <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', width: '100%' }}>
+              <Tooltip title={isView ? 'View Images' : 'Edit Images'}>
                 <Button
                   variant="outlined"
-                      size="small"
-                  sx={{ minWidth: 0, p: 1, borderRadius: 2, gap: 1 }}
-                  onClick={() => handleOpenImageDialog(row.original.id, false)}
-                  startIcon={<VisibilityIcon fontSize="small" />}
+                  size="small"
+                  color={isView ? 'primary' : 'info'}
+                  sx={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    whiteSpace: 'nowrap',
+                    minWidth: 132,
+                    minHeight: 34,
+                    px: 1.5,
+                    py: 0.5,
+                    borderRadius: 2,
+                    textTransform: 'none',
+                    fontWeight: 600,
+                    lineHeight: 1.2,
+                    gap: 0.75,
+                  }}
+                  onClick={() => handleOpenImageDialog(row.original.id, !isView)}
+                  startIcon={isView ? <VisibilityIcon fontSize="small" /> : <EditIcon fontSize="small" />}
                 >
-                  View Images
+                  {isView ? 'View Images' : 'Edit Images'}
                 </Button>
               </Tooltip>
-            );
-          }
-          // Edit mode: show icon and text with tooltip
-          return (
-            <Tooltip title="Edit Images">
-              <Button
-                variant="outlined"
-                size="small"
-                color="info"
-                sx={{ minWidth: 0, p: 1, borderRadius: 2, gap: 1 }}
-                onClick={() => handleOpenImageDialog(row.original.id, true)}
-                startIcon={<EditIcon fontSize="small" />}
-              >
-                Edit Images
-              </Button>
-            </Tooltip>
+            </Box>
           );
         },
-        size: 120,
       },
       {
         accessorKey: 'price',
@@ -1878,46 +1934,53 @@ function TableView({ user }) {
         size: 120,
         Cell: ({ row }) => {
           const id = row.original.id;
-          let history = priceHistories[id] || [];
-          if (!history.length) {
-            // If no price history, show a straight line for the last 10 days at the current price
-            const dateRange = getDateRange(10);
-            history = dateRange.map(date => ({ date, price: row.original.price }));
-          }
-          let data = [...history];
-          const today = new Date();
-          const todayStr = today.toISOString().split('T')[0];
-          if (data.length === 0 || data[data.length - 1].date !== todayStr) {
-            data.push({ date: todayStr, price: row.original.price });
-          }
-          data = data.slice(-10).map(d => ({
-            ...d,
-            date: new Date(d.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+          const history = (priceHistories[id] || [])
+            .filter(point => point.changedAt)
+            .sort((a, b) => new Date(a.changedAt) - new Date(b.changedAt));
+          const data = history.slice(-10).map(point => ({
+            date: point.changedAt,
+            price: point.price
           }));
-          let color = '#2E7D32';
-          if (data.length > 1) {
-            const prev = data[data.length - 2].price;
-            const curr = data[data.length - 1].price;
-            if (curr < prev) color = '#D32F2F';
+          const currentPrice = Number(row.original.price);
+          if (!Number.isNaN(currentPrice) && (!data.length || data[data.length - 1].price !== currentPrice)) {
+            data.push({ date: new Date().toISOString(), price: currentPrice });
           }
+          if (!data.length) {
+            data.push({ date: new Date().toISOString(), price: currentPrice || 0 });
+          }
+          const prices = data.map(point => point.price);
+          const minPrice = Math.min(...prices);
+          const maxPrice = Math.max(...prices);
+          const padding = minPrice === maxPrice ? Math.max(1, Math.abs(minPrice) * 0.08) : (maxPrice - minPrice) * 0.25;
+          let color = '#2E7D32';
+          if (data.length > 1 && data[data.length - 1].price < data[0].price) color = '#D32F2F';
           return (
             <Box
-              sx={{ width: 100, height: 40, cursor: 'pointer' }}
+              sx={{ width: 110, height: 40, mx: 'auto', cursor: 'pointer', display: 'flex', alignItems: 'center' }}
               onClick={() => {
-                // Navigate to analytics and trigger a refresh
                 navigate(`/analytics/${id}`);
-                // Add a small delay to ensure navigation completes before any potential refresh
                 setTimeout(() => {
                   window.dispatchEvent(new Event('focus'));
                 }, 100);
               }}
               title="View analytics for this product"
             >
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={data} margin={{ top: 2, right: 2, left: 2, bottom: 2 }}>
-                  <Area type="monotone" dataKey="price" stroke={color} fill={color + '33'} strokeWidth={2} dot={false} isAnimationActive={false} />
-                </AreaChart>
-              </ResponsiveContainer>
+              <AreaChart width={110} height={36} data={data} margin={{ top: 4, right: 2, left: 2, bottom: 4 }}>
+                <YAxis hide domain={[minPrice - padding, maxPrice + padding]} />
+                <Area
+                  type="monotone"
+                  dataKey="price"
+                  stroke={color}
+                  fill={color + '33'}
+                  strokeWidth={2}
+                  isAnimationActive={false}
+                  dot={(props) => {
+                    const { cx, cy, index } = props;
+                    if (index !== data.length - 1) return null;
+                    return <circle key={`today-${id}`} cx={cx} cy={cy} r={3.5} fill={color} stroke="#fff" strokeWidth={1} />;
+                  }}
+                />
+              </AreaChart>
             </Box>
           );
         },
@@ -2068,11 +2131,13 @@ function TableView({ user }) {
           color="inherit"
           startIcon={<AddCircleOutlineIcon />}
           onClick={() => {
-            // Set the category to the last selected category when opening dialog
-            setNewProduct(prev => ({
-              ...prev,
-              category: lastSelectedCategory || ''
-            }));
+            setNewProduct({
+              categoryIds: [],
+              name: { en: '', hi: '', te: '' },
+              description: { en: '', hi: '', te: '' },
+              price: '',
+              imageUrls: ['']
+            });
             setAddDialogOpen(true);
           }}
           disabled={editMode || saving}
@@ -2429,19 +2494,26 @@ function TableView({ user }) {
           </Box>
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, mt: 1 }}>
             <FormControl fullWidth size="small" disabled={!!newProductId}>
-              <InputLabel>Category</InputLabel>
+              <InputLabel>Categories</InputLabel>
               <Select
-                value={newProduct.category}
-                label="Category"
-                onChange={e => handleAddProductFieldChange('category', e.target.value)}
+                multiple
+                value={newProduct.categoryIds}
+                label="Categories"
+                onChange={e => handleAddProductFieldChange('categoryIds', e.target.value)}
                 disabled={!!newProductId || categoriesLoading}
+                MenuProps={categoryMenuProps}
+                renderValue={(selected) => (
+                  <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
+                    {selected.map((id) => {
+                      const match = categories.find((category) => categoryRecordId(category) === String(id));
+                      return <Chip key={id} size="small" label={categoryRecordName(match) || id} sx={selectedCategoryChipSx} />;
+                    })}
+                  </Box>
+                )}
               >
-                <MenuItem value="">
-                  <em>Select a category</em>
-                </MenuItem>
-                {categories.map((category) => (
-                  <MenuItem key={category.id || category.name} value={category.name || category}>
-                    {category.name || category}
+                {categories.filter((category) => categoryRecordId(category)).map((category) => (
+                  <MenuItem key={categoryRecordId(category)} value={categoryRecordId(category)}>
+                    {categoryRecordName(category) || category}
                   </MenuItem>
                 ))}
               </Select>
@@ -2828,19 +2900,26 @@ function TableView({ user }) {
           </Box>
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, mt: 1 }}>
             <FormControl fullWidth size="small" disabled={updatingProduct}>
-              <InputLabel>Category</InputLabel>
+              <InputLabel>Categories</InputLabel>
               <Select
-                value={editProductForm.category}
-                label="Category"
-                onChange={e => handleEditProductFieldChange('category', e.target.value)}
+                multiple
+                value={editProductForm.categoryIds}
+                label="Categories"
+                onChange={e => handleEditProductFieldChange('categoryIds', e.target.value)}
                 disabled={updatingProduct || categoriesLoading}
+                MenuProps={categoryMenuProps}
+                renderValue={(selected) => (
+                  <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
+                    {selected.map((id) => {
+                      const match = categories.find((category) => categoryRecordId(category) === String(id));
+                      return <Chip key={id} size="small" label={categoryRecordName(match) || id} sx={selectedCategoryChipSx} />;
+                    })}
+                  </Box>
+                )}
               >
-                <MenuItem value="">
-                  <em>Select a category</em>
-                </MenuItem>
-                {categories.map((category) => (
-                  <MenuItem key={category.id || category.name} value={category.name || category}>
-                    {category.name || category}
+                {categories.filter((category) => categoryRecordId(category)).map((category) => (
+                  <MenuItem key={categoryRecordId(category)} value={categoryRecordId(category)}>
+                    {categoryRecordName(category) || category}
                   </MenuItem>
                 ))}
               </Select>

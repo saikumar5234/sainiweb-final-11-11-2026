@@ -31,9 +31,7 @@ import {
   Remove,
   Timeline,
   ShowChart,
-  Analytics,
-  ArrowBack,
-  Refresh
+  Analytics
 } from '@mui/icons-material';
 import {
   AreaChart,
@@ -45,7 +43,7 @@ import {
   ResponsiveContainer,
   Brush
 } from 'recharts';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
 import html2canvas from 'html2canvas';
 import jsPDF from 'jspdf';
 
@@ -54,10 +52,8 @@ const PriceAnalytics = () => {
   const [selectedProduct, setSelectedProduct] = useState(null);
   const [priceHistory, setPriceHistory] = useState([]);
   const [tabValue, setTabValue] = useState(0);
-  const [timeRange, setTimeRange] = useState('30');
+  const [timeRange, setTimeRange] = useState('1w');
   const [loadingHistory, setLoadingHistory] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
-  const navigate = useNavigate();
   const { productId } = useParams();
 
   useEffect(() => {
@@ -67,7 +63,7 @@ const PriceAnalytics = () => {
   useEffect(() => {
     if (selectedProduct) fetchPriceHistory(selectedProduct.id);
     // eslint-disable-next-line
-  }, [selectedProduct, timeRange]);
+  }, [selectedProduct]);
 
   useEffect(() => {
     // If productId is present, auto-select that product
@@ -127,37 +123,18 @@ const PriceAnalytics = () => {
       const timestamp = new Date().getTime();
       const res = await fetch(`${API_ENDPOINTS.PRODUCT_PRICE_HISTORY(productId)}?_t=${timestamp}`);
       let history = await res.json();
-      history = history.map(h => ({
-        ...h,
-        date: h.changedAt ? h.changedAt.split('T')[0] : '',
-        price: h.price
-      }));
-      if (timeRange !== 'all') {
-        const days = parseInt(timeRange);
-        const cutoff = new Date();
-        cutoff.setDate(cutoff.getDate() - days);
-        history = history.filter(h => new Date(h.date) >= cutoff);
-      }
+      history = history.map(h => {
+        const changed = h.changedAt ? new Date(h.changedAt) : null;
+        const date = changed && !Number.isNaN(changed.getTime())
+          ? `${changed.getFullYear()}-${String(changed.getMonth() + 1).padStart(2, '0')}-${String(changed.getDate()).padStart(2, '0')}`
+          : '';
+        return { ...h, date, price: h.price };
+      }).filter(h => h.date);
       setPriceHistory(history);
     } catch (error) {
       setPriceHistory([]);
     }
     setLoadingHistory(false);
-  };
-
-  // Add refresh function to manually refresh data
-  const handleRefresh = async () => {
-    setRefreshing(true);
-    try {
-      // Refresh both products and price history
-      await fetchProducts();
-      if (selectedProduct) {
-        await fetchPriceHistory(selectedProduct.id);
-      }
-    } catch (error) {
-      console.error('Error refreshing data:', error);
-    }
-    setRefreshing(false);
   };
 
   const calculatePriceChange = () => {
@@ -206,12 +183,29 @@ const PriceAnalytics = () => {
   };
 
   const rangeOptions = [
-    { label: '1W', value: 7 },
-    { label: '1M', value: 30 },
-    { label: '3M', value: 90 },
-    { label: '1Y', value: 365 },
+    { label: '1D', value: '1d' },
+    { label: '1W', value: '1w' },
+    { label: '1M', value: '1m' },
+    { label: '3M', value: '3m' },
+    { label: '1Y', value: '1y' },
     { label: 'All', value: 'all' }
   ];
+
+  const toDateKey = (value) => {
+    const date = value instanceof Date ? value : new Date(value);
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  };
+
+  const getRangeStart = (range) => {
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    if (range === '1d') return start;
+    if (range === '1w') start.setDate(start.getDate() - 6);
+    else if (range === '1m') start.setMonth(start.getMonth() - 1);
+    else if (range === '3m') start.setMonth(start.getMonth() - 3);
+    else if (range === '1y') start.setFullYear(start.getFullYear() - 1);
+    return start;
+  };
 
   // Export chart as image or PDF
   const handleExport = async (type = 'image') => {
@@ -257,46 +251,100 @@ const PriceAnalytics = () => {
     return null;
   };
 
-  // Helper to get all dates in range
-  const getDateRange = (days) => {
-    const dates = [];
-    const today = new Date();
-    for (let i = days - 1; i >= 0; i--) {
-      const d = new Date(today);
-      d.setDate(today.getDate() - i);
-      dates.push(d.toISOString().split('T')[0]);
-    }
-    return dates;
-  };
+  const formatClock = (value) => new Date(value).toLocaleTimeString('en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit'
+  });
 
-  // Build chart data with filled missing days
+  // Fill every day in the selected range, and keep each price change from that day.
   const buildContinuousChartData = () => {
-    if (!priceHistory.length) {
-      // If no price history, show a straight line for the selected time range at the current price
-      if (selectedProduct) {
-        const days = timeRange === 'all' ? 30 : parseInt(timeRange);
-        const dateRange = getDateRange(days);
-        return dateRange.map(date => ({
-          date: new Date(date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-          price: selectedProduct.price
-        }));
+    const sorted = [...priceHistory].sort(
+      (a, b) => new Date(a.changedAt) - new Date(b.changedAt)
+    );
+
+    if (timeRange === '1d') {
+      const todayKey = toDateKey(new Date());
+      const beforeToday = sorted.filter((entry) => entry.date < todayKey);
+      const todayChanges = sorted.filter((entry) => entry.date === todayKey);
+      const carriedPrice = beforeToday.length
+        ? Number(beforeToday[beforeToday.length - 1].price)
+        : Number(sorted[0]?.price ?? selectedProduct?.price ?? 0);
+      const points = [];
+      if (beforeToday.length || !todayChanges.length) {
+        const open = new Date();
+        open.setHours(0, 0, 0, 0);
+        points.push({
+          date: formatClock(open),
+          price: carriedPrice,
+          key: `${todayKey}-open`
+        });
       }
-      return [];
+      todayChanges.forEach((change, index) => {
+        points.push({
+          date: formatClock(change.changedAt),
+          price: Number(change.price),
+          key: `${todayKey}-${index}`
+        });
+      });
+      if (points.length < 2) {
+        points.push({
+          date: formatClock(new Date()),
+          price: points[0]?.price ?? carriedPrice,
+          key: `${todayKey}-now`
+        });
+      }
+      return points;
     }
-    const days = timeRange === 'all' ? priceHistory.length : parseInt(timeRange);
-    const dateRange = getDateRange(days);
-    const priceMap = {};
-    priceHistory.forEach(entry => { priceMap[entry.date] = entry.price; });
-    let lastPrice = priceHistory[0].price;
-    return dateRange.map(date => {
-      if (priceMap[date] !== undefined) {
-        lastPrice = priceMap[date];
-      }
-      return {
-        date: new Date(date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-        price: lastPrice
-      };
+
+    const end = new Date();
+    end.setHours(0, 0, 0, 0);
+    let start = timeRange === 'all'
+      ? (sorted[0] ? new Date(sorted[0].changedAt) : new Date(end))
+      : getRangeStart(timeRange);
+    start.setHours(0, 0, 0, 0);
+    if (start > end) start = new Date(end);
+
+    const startKey = toDateKey(start);
+    const byDate = {};
+    sorted.forEach((entry) => {
+      if (!byDate[entry.date]) byDate[entry.date] = [];
+      byDate[entry.date].push(entry);
     });
+
+    const beforeRange = sorted.filter((entry) => entry.date < startKey);
+    let lastPrice = beforeRange.length
+      ? Number(beforeRange[beforeRange.length - 1].price)
+      : Number(sorted[0]?.price ?? selectedProduct?.price ?? 0);
+
+    const points = [];
+    const cursor = new Date(start);
+    while (cursor <= end) {
+      const key = toDateKey(cursor);
+      const changes = (byDate[key] || []).slice().sort(
+        (a, b) => new Date(a.changedAt) - new Date(b.changedAt)
+      );
+      if (!changes.length) {
+        points.push({
+          date: cursor.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+          price: lastPrice
+        });
+      } else {
+        changes.forEach((change, index) => {
+          lastPrice = Number(change.price);
+          const when = new Date(change.changedAt);
+          points.push({
+            date: changes.length > 1
+              ? when.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' })
+              : when.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+            price: lastPrice,
+            key: `${key}-${index}`
+          });
+        });
+      }
+      cursor.setDate(cursor.getDate() + 1);
+    }
+    return points;
   };
 
   if (loadingHistory && !selectedProduct) {
@@ -309,84 +357,23 @@ const PriceAnalytics = () => {
 
   return (
     <Fade in timeout={600}>
-      <Box sx={{ minHeight: '100vh', backgroundColor: 'background.default', pt: { xs: '0px', md: '40px' } }}>
-        <Box sx={{ py: 2, px: { xs: 2, sm: 4, md: 6, lg: 8 } }}>
-          {/* Header with Back Button and Refresh Button */}
-          <Box sx={{ display: 'flex', alignItems: 'center', mb: 6, position: 'relative' }}>
-            <Button
-              variant="outlined"
-              startIcon={<ArrowBack />}
-              onClick={() => navigate(-1)}
+      <Box sx={{ minHeight: '100vh', backgroundColor: 'background.default', pt: { xs: 2, md: 3 } }}>
+        <Box sx={{ py: 1, px: { xs: 2, sm: 4, md: 6, lg: 8 } }}>
+          <Box sx={{ textAlign: 'center', mb: 3 }}>
+            <Typography
+              variant="h4"
               sx={{
-                borderRadius: 2,
-                px: 3,
-                py: 1.5,
-                borderColor: 'primary.main',
+                fontWeight: 700,
                 color: 'primary.main',
-                fontWeight: 'bold',
-                position: 'absolute',
-                left: 0,
-                top: -20,
-                zIndex: 1,
-                '&:hover': {
-                  backgroundColor: 'primary.main',
-                  color: 'white',
-                  borderColor: 'primary.main'
-                }
+                letterSpacing: '0.2px',
+                fontSize: { xs: '1.6rem', md: '2rem' }
               }}
             >
-              Back
-            </Button>
-            <Button
-              variant="outlined"
-              startIcon={refreshing ? <CircularProgress size={20} color="inherit" /> : <Refresh />}
-              onClick={handleRefresh}
-              disabled={refreshing}
-              sx={{
-                borderRadius: 2,
-                px: 3,
-                py: 1.5,
-                borderColor: 'success.main',
-                color: 'success.main',
-                fontWeight: 'bold',
-                position: 'absolute',
-                right: 0,
-                top: -20,
-                zIndex: 1,
-                '&:hover': {
-                  backgroundColor: 'success.main',
-                  color: 'white',
-                  borderColor: 'success.main'
-                }
-              }}
-            >
-              {refreshing ? 'Refreshing...' : 'Refresh'}
-            </Button>
-            <Box sx={{ flex: 1, textAlign: 'center' }}>
-              <Typography
-                variant="h2"
-                gutterBottom
-                sx={{
-                  fontWeight: 'bold',
-                  color: 'primary.main',
-                  mb: 2,
-                  fontSize: { xs: '2rem', md: '3rem', lg: '3.5rem' }
-                }}
-              >
-                Market Analytics
-              </Typography>
-              <Typography
-                variant="h6"
-                color="text.secondary"
-                sx={{
-                  maxWidth: 800,
-                  mx: 'auto',
-                  mb: 4
-                }}
-              >
-                Analyze product price trends and history.
-              </Typography>
-            </Box>
+              Market Analytics
+            </Typography>
+            <Typography variant="body1" color="text.secondary" sx={{ mt: 0.75 }}>
+              Analyze product price trends and history.
+            </Typography>
           </Box>
 
           {/* Product Selector */}
@@ -422,7 +409,7 @@ const PriceAnalytics = () => {
               <Card sx={{ mb: 4, boxShadow: 3 }}>
                 <CardContent sx={{ p: 4 }}>
                   <Grid container spacing={3} alignItems="center">
-                    <Grid span={6}>
+                    <Grid span={12} md={5}>
                       <Typography variant="h4" gutterBottom sx={{ fontWeight: 'bold' }}>
                         {typeof selectedProduct.name === 'object' ? selectedProduct.name.en : selectedProduct.name}
                       </Typography>
@@ -448,9 +435,9 @@ const PriceAnalytics = () => {
                         />
                       </Box>
                     </Grid>
-                    <Grid span={6}>
+                    <Grid span={12} md={7}>
                       <Grid container spacing={2}>
-                        <Grid span={6}>
+                        <Grid span={12} sm={4}>
                           <Card sx={{ bgcolor: '#e8f5e8' }}>
                             <CardContent sx={{ textAlign: 'center', py: 2 }}>
                               <Typography variant="h6" color="success.main" sx={{ fontWeight: 'bold' }}>
@@ -462,7 +449,7 @@ const PriceAnalytics = () => {
                             </CardContent>
                           </Card>
                         </Grid>
-                        <Grid span={6}>
+                        <Grid span={12} sm={4}>
                           <Card sx={{ bgcolor: '#ffebee' }}>
                             <CardContent sx={{ textAlign: 'center', py: 2 }}>
                               <Typography variant="h6" color="error.main" sx={{ fontWeight: 'bold' }}>
@@ -474,7 +461,7 @@ const PriceAnalytics = () => {
                             </CardContent>
                           </Card>
                         </Grid>
-                        <Grid span={6}>
+                        <Grid span={12} sm={4}>
                           <Card sx={{ bgcolor: '#e3f2fd' }}>
                             <CardContent sx={{ textAlign: 'center', py: 2 }}>
                               <Typography variant="h6" color="primary.main" sx={{ fontWeight: 'bold' }}>
@@ -571,16 +558,22 @@ const PriceAnalytics = () => {
                                   const curr = chartData[chartData.length - 1].price;
                                   if (curr < prev) color = '#D32F2F'; // red
                                 }
+                                const prices = chartData
+                                  .map((point) => Number(point.price))
+                                  .filter((value) => Number.isFinite(value));
+                                const minPrice = prices.length ? Math.min(...prices) : 0;
+                                const maxPrice = prices.length ? Math.max(...prices) : 0;
+                                const pad = Math.max(10, (maxPrice - minPrice) * 0.25);
+                                const yMin = Math.floor(minPrice - pad);
+                                const yMax = Math.ceil(maxPrice + pad);
                                 return (
                                   <AreaChart data={chartData} margin={{ top: 20, right: 30, left: 0, bottom: 0 }}>
                                     <defs>
                                       <linearGradient id="colorPriceDynamic" x1="0" y1="0" x2="0" y2="1">
-                                        <stop offset="0%" stopColor={color} stopOpacity={0.45}/>
-                                        <stop offset="100%" stopColor={color} stopOpacity={0.10}/>
+                                        <stop offset="0%" stopColor={color} stopOpacity={0.55}/>
+                                        <stop offset="85%" stopColor={color} stopOpacity={0.12}/>
+                                        <stop offset="100%" stopColor={color} stopOpacity={0.02}/>
                                       </linearGradient>
-                                      <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
-                                        <feDropShadow dx="0" dy="8" stdDeviation="6" floodColor={color} floodOpacity="0.10" />
-                                      </filter>
                                     </defs>
                                     <CartesianGrid strokeDasharray="2 6" vertical={false} stroke="#f0f0f0" />
                                     <XAxis
@@ -588,10 +581,11 @@ const PriceAnalytics = () => {
                                       tick={{ fontSize: 14, fill: '#888' }}
                                       axisLine={false}
                                       tickLine={false}
-                                      minTickGap={10}
+                                      minTickGap={timeRange === '1d' || timeRange === '1w' ? 8 : 28}
+                                      interval="preserveStartEnd"
                                     />
                                     <YAxis
-                                      domain={['dataMin - 10', 'dataMax + 10']}
+                                      domain={[yMin, yMax]}
                                       tick={{ fontSize: 14, fill: '#888' }}
                                       tickFormatter={(value) => `₹${value}`}
                                       axisLine={false}
@@ -605,10 +599,12 @@ const PriceAnalytics = () => {
                                       stroke={color}
                                       strokeWidth={4}
                                       fill="url(#colorPriceDynamic)"
-                                      dot={false}
+                                      fillOpacity={1}
+                                      baseValue={yMin}
+                                      dot={{ r: 5, stroke: color, strokeWidth: 2, fill: '#fff' }}
+                                      activeDot={{ r: 7 }}
                                       isAnimationActive={true}
                                       animationDuration={1200}
-                                      filter="url(#shadow)"
                                     />
                                     <Brush dataKey="date" height={24} stroke={color} travellerWidth={12} fill="#e8f5e9" />
                                   </AreaChart>

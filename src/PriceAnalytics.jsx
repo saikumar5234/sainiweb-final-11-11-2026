@@ -124,12 +124,16 @@ const PriceAnalytics = () => {
       const res = await fetch(`${API_ENDPOINTS.PRODUCT_PRICE_HISTORY(productId)}?_t=${timestamp}`);
       let history = await res.json();
       history = history.map(h => {
-        const changed = h.changedAt ? new Date(h.changedAt) : null;
+        const raw = h.changedAt ? String(h.changedAt).trim() : '';
+        const dateOnly = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        const changed = dateOnly
+          ? new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]))
+          : (raw ? new Date(raw) : null);
         const date = changed && !Number.isNaN(changed.getTime())
           ? `${changed.getFullYear()}-${String(changed.getMonth() + 1).padStart(2, '0')}-${String(changed.getDate()).padStart(2, '0')}`
           : '';
-        return { ...h, date, price: h.price };
-      }).filter(h => h.date);
+        return { ...h, changedAt: raw || h.changedAt, date, price: h.price };
+      }).filter(h => h.date).sort((a, b) => new Date(a.changedAt) - new Date(b.changedAt));
       setPriceHistory(history);
     } catch (error) {
       setPriceHistory([]);
@@ -190,6 +194,24 @@ const PriceAnalytics = () => {
     { label: '1Y', value: '1y' },
     { label: 'All', value: 'all' }
   ];
+
+  const formatPriceChangedAt = (value) => {
+    if (!value) return '';
+    const raw = String(value).trim();
+    const dateOnly = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    const date = dateOnly
+      ? new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]))
+      : new Date(raw);
+    if (Number.isNaN(date.getTime())) return raw;
+    if (dateOnly) return date.toLocaleDateString('en-GB');
+    return date.toLocaleString('en-GB', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit'
+    });
+  };
 
   const toDateKey = (value) => {
     const date = value instanceof Date ? value : new Date(value);
@@ -633,8 +655,8 @@ const PriceAnalytics = () => {
                             const change = prevRecord ? record.price - prevRecord.price : 0;
                             const trend = change > 0 ? 'up' : change < 0 ? 'down' : 'neutral';
                             return (
-                              <TableRow key={record.date} hover>
-                                <TableCell>{new Date(record.date).toLocaleDateString()}</TableCell>
+                              <TableRow key={record.id || `${record.changedAt}-${index}`} hover>
+                                <TableCell>{formatPriceChangedAt(record.changedAt || record.date)}</TableCell>
                                 <TableCell sx={{ fontWeight: 'bold' }}>₹{record.price}</TableCell>
                                 <TableCell sx={{
                                   color: getTrendColor(trend),

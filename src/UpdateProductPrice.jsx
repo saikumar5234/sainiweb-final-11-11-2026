@@ -15,10 +15,6 @@ import {
   Fade,
   Grow
 } from '@mui/material';
-import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
-import { AdapterDateFns } from '@mui/x-date-pickers/AdapterDateFns';
-import { DatePicker } from '@mui/x-date-pickers/DatePicker';
-import { format } from 'date-fns';
 import { AnimatePresence, motion } from 'framer-motion';
 import Confetti from 'react-confetti';
 
@@ -26,10 +22,15 @@ const UpdateProductPrice = ({ open, onClose }) => {
   const [products, setProducts] = useState([]);
   const [selectedProduct, setSelectedProduct] = useState('');
   const [price, setPrice] = useState('');
-  const [date, setDate] = useState(new Date());
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [successProductName, setSuccessProductName] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    setError('');
+    setSuccessProductName('');
+  }, [open]);
 
   useEffect(() => {
     const fetchProducts = async () => {
@@ -50,24 +51,22 @@ const UpdateProductPrice = ({ open, onClose }) => {
     setLoading(true);
     setError('');
     try {
-      if (!selectedProduct || !price || !date) {
+      if (!selectedProduct || !price) {
         setError('All fields are required.');
         setLoading(false);
         return;
       }
-      // Update product price using backend API
-      const dateString = date instanceof Date ? format(date, 'yyyy-MM-dd') : date;
+      // This endpoint accepts only a numeric price. The server sets changedAt.
       const response = await fetch(API_ENDPOINTS.PRODUCT_PRICE(selectedProduct), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ price: parseFloat(price), date: dateString }),
+        body: JSON.stringify({ price: parseFloat(price) }),
       });
       if (!response.ok) throw new Error('Failed to update price');
       const updatedProduct = products.find(p => p.id === selectedProduct);
       if (updatedProduct) {
         setSuccessProductName(getLocalized(updatedProduct.name));
         setPrice('');
-        setDate(new Date());
         setTimeout(() => {
           setSuccessProductName('');
           onClose();
@@ -159,14 +158,6 @@ const UpdateProductPrice = ({ open, onClose }) => {
               margin="normal"
               required
             />
-            <LocalizationProvider dateAdapter={AdapterDateFns}>
-              <DatePicker
-                label="Date"
-                value={date}
-                onChange={setDate}
-                renderInput={(params) => <TextField {...params} fullWidth margin="normal" required />}
-              />
-            </LocalizationProvider>
             <Grow in={!!error}><div>{error && <Box color="error.main" mt={2}><Fade in={!!error}><div>{error}</div></Fade></Box>}</div></Grow>
             <DialogActions sx={{ mt: 2 }}>
               <Button

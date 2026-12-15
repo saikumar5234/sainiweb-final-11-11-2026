@@ -60,6 +60,29 @@ const normalizeProductCategories = (product) => {
   return [];
 };
 
+const readLangMap = (value, jsonValue) => {
+  let source = value == null || value === '' ? jsonValue : value;
+  if (typeof source === 'string') {
+    const trimmed = source.trim();
+    if (!trimmed) return { en: '', hi: '', te: '' };
+    if (trimmed.startsWith('{')) {
+      try {
+        source = JSON.parse(trimmed);
+      } catch {
+        return { en: trimmed, hi: '', te: '' };
+      }
+    } else {
+      return { en: trimmed, hi: '', te: '' };
+    }
+  }
+  if (!source || typeof source !== 'object') return { en: '', hi: '', te: '' };
+  return {
+    en: source.en == null ? '' : String(source.en),
+    hi: source.hi == null ? '' : String(source.hi),
+    te: source.te == null ? '' : String(source.te)
+  };
+};
+
 const selectedCategoryChipSx = {
   bgcolor: '#2e7d32',
   color: '#fff',
@@ -317,6 +340,8 @@ function TableView({ user }) {
           const productCategories = normalizeProductCategories(p);
           return {
             ...p,
+            name: readLangMap(p.name, p.nameJson ?? p.name_json),
+            description: readLangMap(p.description, p.descriptionJson ?? p.description_json),
             categories: productCategories,
             categoryIds: Array.isArray(p.categoryIds) && p.categoryIds.length
               ? p.categoryIds.map(String)
@@ -903,15 +928,8 @@ function TableView({ user }) {
 
   // Handle edit product - open dialog with product data
   const handleEditProduct = (product) => {
-    // Helper to get localized value
-    const getLocalized = (obj) => {
-      if (!obj) return '';
-      if (typeof obj === 'string') return obj;
-      return obj;
-    };
-
-    const productName = getLocalized(product.name);
-    const productDescription = getLocalized(product.description);
+    const productName = readLangMap(product.name, product.nameJson ?? product.name_json);
+    const productDescription = readLangMap(product.description, product.descriptionJson ?? product.description_json);
 
     const productCategories = normalizeProductCategories(product);
     const categoryIds = (Array.isArray(product.categoryIds) && product.categoryIds.length
@@ -928,16 +946,8 @@ function TableView({ user }) {
     setEditingProduct(product);
     setEditProductForm({
       categoryIds,
-      name: {
-        en: productName?.en || productName || '',
-        hi: productName?.hi || '',
-        te: productName?.te || ''
-      },
-      description: {
-        en: productDescription?.en || productDescription || '',
-        hi: productDescription?.hi || '',
-        te: productDescription?.te || ''
-      },
+      name: productName,
+      description: productDescription,
       price: product.price || ''
     });
     setEditProductDialogOpen(true);
@@ -1147,9 +1157,7 @@ function TableView({ user }) {
           await fetch(API_ENDPOINTS.PRODUCT_PRICE(created.id), {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ 
-              price: parseFloat(newProduct.price)
-            }),
+            body: JSON.stringify({ price: parseFloat(newProduct.price) }),
           });
         } catch (priceHistoryError) {
           // If price history creation fails, log but don't block product creation

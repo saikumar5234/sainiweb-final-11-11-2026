@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useEffect, useRef, useCallback } from 'react';
+import React, { memo, useMemo, useState, useEffect, useRef, useCallback, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
 import { MaterialReactTable } from 'material-react-table';
 import { API_ENDPOINTS, TRANSLATION_CONFIG } from './config.js';
@@ -6,6 +6,7 @@ import Box from '@mui/material/Box';
 import Skeleton from '@mui/material/Skeleton';
 import Button from '@mui/material/Button';
 import TextField from '@mui/material/TextField';
+import Checkbox from '@mui/material/Checkbox';
 import CircularProgress from '@mui/material/CircularProgress';
 import Dialog from '@mui/material/Dialog';
 import DialogTitle from '@mui/material/DialogTitle';
@@ -107,6 +108,267 @@ const categoryMenuProps = {
   },
 };
 
+function createSelectionStore() {
+  let selected = new Set();
+  let version = 0;
+  const listeners = new Set();
+  const emit = () => {
+    version += 1;
+    listeners.forEach((listener) => listener());
+  };
+  return {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    getVersion: () => version,
+    has: (id) => selected.has(String(id)),
+    ids: () => [...selected],
+    toggle(id) {
+      const key = String(id);
+      const next = new Set(selected);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      selected = next;
+      emit();
+    },
+    setAll(ids) {
+      selected = new Set(ids.map(String));
+      emit();
+    },
+    clear() {
+      if (selected.size === 0) return;
+      selected = new Set();
+      emit();
+    },
+  };
+}
+
+function RowSelectBox({ id, store }) {
+  useSyncExternalStore(store.subscribe, store.getVersion);
+  return (
+    <Checkbox
+      size="small"
+      checked={store.has(id)}
+      onClick={(event) => event.stopPropagation()}
+      onChange={() => store.toggle(id)}
+      inputProps={{ 'aria-label': 'Select product' }}
+    />
+  );
+}
+
+function SelectAllBox({ ids, store }) {
+  useSyncExternalStore(store.subscribe, store.getVersion);
+  const selectedCount = ids.reduce((count, id) => count + (store.has(id) ? 1 : 0), 0);
+  const allSelected = ids.length > 0 && selectedCount === ids.length;
+  return (
+    <Checkbox
+      size="small"
+      checked={allSelected}
+      indeterminate={selectedCount > 0 && !allSelected}
+      onChange={() => store.setAll(allSelected ? [] : ids)}
+      inputProps={{ 'aria-label': 'Select all products' }}
+    />
+  );
+}
+
+function SelectionActions({ editMode, store, saving, onDisable, onEnable, onDelete }) {
+  useSyncExternalStore(store.subscribe, store.getVersion);
+  const count = store.ids().length;
+  if (!editMode || count === 0) return null;
+  return (
+    <Box sx={{ display: 'flex', justifyContent: 'flex-start', mb: 2, gap: 2, p: 2, bgcolor: 'action.hover', borderRadius: 2 }}>
+      <Typography variant="body1" sx={{ display: 'flex', alignItems: 'center', mr: 2, color: '#000' }}>
+        {count} product(s) selected
+      </Typography>
+      <Button variant="contained" color="warning" onClick={onDisable} disabled={saving} sx={{ fontWeight: 600, borderRadius: 2 }}>
+        Disable Product
+      </Button>
+      <Button variant="contained" color="success" onClick={onEnable} disabled={saving} sx={{ fontWeight: 600, borderRadius: 2 }}>
+        Enable Product
+      </Button>
+      <Button variant="contained" color="error" onClick={onDelete} disabled={saving} sx={{ fontWeight: 600, borderRadius: 2 }}>
+        Delete Product
+      </Button>
+    </Box>
+  );
+}
+
+const TableEditContext = React.createContext({ editMode: false, editField: null });
+
+function PriceModeCell({ row, priceRefs, draftRef, touchedRef }) {
+  const { editMode, editField } = React.useContext(TableEditContext);
+  if (editMode && (editField === 'price' || editField === 'both')) {
+    return (
+      <PriceEditField
+        productId={row.original.id}
+        rowIndex={row.index}
+        initialPrice={row.original.price ?? ''}
+        priceRefs={priceRefs}
+        draftRef={draftRef}
+        touchedRef={touchedRef}
+      />
+    );
+  }
+  return row.original.price ?? '';
+}
+
+function ImageModeCell({ row, openRef }) {
+  const { editMode } = React.useContext(TableEditContext);
+  const isView = !editMode;
+  return (
+    <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', width: '100%' }}>
+      <Tooltip title={isView ? 'View Images' : 'Edit Images'}>
+        <Button
+          variant="outlined"
+          size="small"
+          color={isView ? 'primary' : 'info'}
+          sx={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            whiteSpace: 'nowrap',
+            minWidth: 132,
+            minHeight: 34,
+            px: 1.5,
+            py: 0.5,
+            borderRadius: 2,
+            textTransform: 'none',
+            fontWeight: 600,
+            lineHeight: 1.2,
+            gap: 0.75,
+          }}
+          onClick={() => openRef.current(row.original.id, !isView)}
+          startIcon={isView ? <VisibilityIcon fontSize="small" /> : <EditIcon fontSize="small" />}
+        >
+          {isView ? 'View Images' : 'Edit Images'}
+        </Button>
+      </Tooltip>
+    </Box>
+  );
+}
+
+const MiniPriceGraph = memo(function MiniPriceGraph({ id, history, price }) {
+  const navigate = useNavigate();
+  const points = (history || [])
+    .filter(point => point.changedAt)
+    .sort((a, b) => new Date(a.changedAt) - new Date(b.changedAt));
+  const data = points.slice(-10).map(point => ({
+    date: point.changedAt,
+    price: point.price
+  }));
+  const currentPrice = Number(price);
+  if (!Number.isNaN(currentPrice) && (!data.length || data[data.length - 1].price !== currentPrice)) {
+    data.push({ date: new Date().toISOString(), price: currentPrice });
+  }
+  if (!data.length) {
+    data.push({ date: new Date().toISOString(), price: currentPrice || 0 });
+  }
+  const prices = data.map(point => point.price);
+  const minPrice = Math.min(...prices);
+  const maxPrice = Math.max(...prices);
+  const padding = minPrice === maxPrice ? Math.max(1, Math.abs(minPrice) * 0.08) : (maxPrice - minPrice) * 0.25;
+  let color = '#2E7D32';
+  if (data.length > 1 && data[data.length - 1].price < data[0].price) color = '#D32F2F';
+  return (
+    <Box
+      sx={{ width: 110, height: 40, mx: 'auto', cursor: 'pointer', display: 'flex', alignItems: 'center' }}
+      onClick={() => navigate(`/analytics/${id}`)}
+      title="View analytics for this product"
+    >
+      <AreaChart width={110} height={36} data={data} margin={{ top: 4, right: 2, left: 2, bottom: 4 }}>
+        <YAxis hide domain={[minPrice - padding, maxPrice + padding]} />
+        <Area
+          type="monotone"
+          dataKey="price"
+          stroke={color}
+          fill={color + '33'}
+          strokeWidth={2}
+          isAnimationActive={false}
+          dot={(props) => {
+            const { cx, cy, index } = props;
+            if (index !== data.length - 1) return null;
+            return <circle key={`today-${id}`} cx={cx} cy={cy} r={3.5} fill={color} stroke="#fff" strokeWidth={1} />;
+          }}
+        />
+      </AreaChart>
+    </Box>
+  );
+});
+
+const PriceEditField = memo(function PriceEditField({ productId, rowIndex, initialPrice, priceRefs, draftRef, touchedRef }) {
+  const [value, setValue] = useState(() => (
+    draftRef.current[productId] !== undefined ? draftRef.current[productId] : (initialPrice ?? '')
+  ));
+  const fieldKey = `price_${rowIndex}`;
+
+  const commit = (next) => {
+    draftRef.current[productId] = next;
+    setValue(next);
+  };
+
+  return (
+    <TextField
+      type="number"
+      size="small"
+      value={value}
+      onChange={(e) => commit(e.target.value)}
+      onFocus={(e) => {
+        e.target.select();
+        if (!touchedRef.current[`navigating_${rowIndex}`]) {
+          touchedRef.current[fieldKey] = false;
+        }
+        touchedRef.current[`navigating_${rowIndex}`] = false;
+      }}
+      sx={{ width: 100 }}
+      inputProps={{ min: 0 }}
+      inputRef={(el) => { priceRefs.current[rowIndex] = el; }}
+      onKeyDown={(e) => {
+        if (e.key === 'ArrowDown' && priceRefs.current[rowIndex + 1]) {
+          e.preventDefault();
+          e.stopPropagation();
+          touchedRef.current[`navigating_${rowIndex + 1}`] = true;
+          priceRefs.current[rowIndex + 1].focus();
+          setTimeout(() => {
+            if (priceRefs.current[rowIndex + 1]) priceRefs.current[rowIndex + 1].select();
+          }, 0);
+        } else if (e.key === 'ArrowUp' && priceRefs.current[rowIndex - 1]) {
+          e.preventDefault();
+          e.stopPropagation();
+          touchedRef.current[`navigating_${rowIndex - 1}`] = true;
+          priceRefs.current[rowIndex - 1].focus();
+          setTimeout(() => {
+            if (priceRefs.current[rowIndex - 1]) priceRefs.current[rowIndex - 1].select();
+          }, 0);
+        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          e.stopPropagation();
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          if (priceRefs.current[rowIndex + 1]) {
+            touchedRef.current[`navigating_${rowIndex + 1}`] = false;
+            priceRefs.current[rowIndex + 1].focus();
+            setTimeout(() => {
+              if (priceRefs.current[rowIndex + 1]) priceRefs.current[rowIndex + 1].select();
+            }, 0);
+          }
+        } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && /[0-9.]/.test(e.key)) {
+          if (!touchedRef.current[fieldKey]) {
+            touchedRef.current[fieldKey] = true;
+            const currentValue = value ?? '';
+            if (currentValue && e.target.selectionStart === 0 && e.target.selectionEnd === currentValue.toString().length) {
+              e.preventDefault();
+              commit(e.key);
+              setTimeout(() => {
+                if (priceRefs.current[rowIndex]) priceRefs.current[rowIndex].setSelectionRange(1, 1);
+              }, 0);
+            }
+          }
+        }
+      }}
+    />
+  );
+});
+
 function TableView({ user }) {
   const [loading, setLoading] = useState(true);
   const [currentTime, setCurrentTime] = useState(() => new Date());
@@ -116,7 +378,10 @@ function TableView({ user }) {
   const [editedData, setEditedData] = useState([]);
   const [saving, setSaving] = useState(false);
   const priceRefs = useRef([]);
-  const priceFieldTouched = useRef({}); // Track which price fields have been touched/started editing
+  const priceDraftRef = useRef({});
+  const priceFieldTouched = useRef({});
+  const editProductRef = useRef(() => {});
+  const openImageRef = useRef(() => {});
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [rowToDelete, setRowToDelete] = useState(null);
   const [addDialogOpen, setAddDialogOpen] = useState(false);
@@ -157,7 +422,8 @@ function TableView({ user }) {
   const [priceHistories, setPriceHistories] = useState({});
   const [translating, setTranslating] = useState(false);
   const [translationSuccess, setTranslationSuccess] = useState(false);
-  const [rowSelection, setRowSelection] = useState({});
+  const selectionStore = useRef(null);
+  if (!selectionStore.current) selectionStore.current = createSelectionStore();
   const [editProductDialogOpen, setEditProductDialogOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState(null);
   const [editProductForm, setEditProductForm] = useState({
@@ -219,6 +485,12 @@ function TableView({ user }) {
 
   // Helper to check if ID is numeric
   const isNumericId = id => !isNaN(Number(id));
+  const tableData = useMemo(
+    () => data.filter((product) => isNumericId(product.id)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [data]
+  );
+  const editUi = useMemo(() => ({ editMode, editField }), [editMode, editField]);
 
   // Custom filter function for global search
   // Smart search function: checks if all characters in search query appear in order in the text
@@ -536,7 +808,7 @@ function TableView({ user }) {
   // Fetch price history for all products (mini chart)
   useEffect(() => {
     const fetchAllPriceHistories = async () => {
-      const ids = (editMode ? editedData : data).map(p => p.id).filter(id => !isNaN(Number(id)));
+      const ids = data.map(p => p.id).filter(id => !isNaN(Number(id)));
       const histories = {};
       await Promise.all(ids.map(async (id) => {
         try {
@@ -554,7 +826,7 @@ function TableView({ user }) {
     };
     fetchAllPriceHistories();
     // eslint-disable-next-line
-  }, [data, editedData, editMode]);
+  }, [data]);
 
   // Focus the first price field when entering edit mode
   useEffect(() => {
@@ -562,19 +834,6 @@ function TableView({ user }) {
       priceRefs.current[0].focus();
     }
   }, [editMode, editField]);
-
-  const handlePriceChange = (value, rowIndex, isFirstInput = false) => {
-    flushSync(() => {
-      setEditedData(prev => prev.map((row, idx) => {
-        if (idx === rowIndex) {
-          // If this is the first input (user started typing), clear the field first
-          const newValue = isFirstInput ? value : value;
-          return { ...row, price: newValue };
-        }
-        return row;
-      }));
-    });
-  };
 
   const handleImageUrlChange = (value, rowIndex, imgIndex) => {
     flushSync(() => {
@@ -620,18 +879,21 @@ function TableView({ user }) {
     setSaving(true);
     try {
       // Only update rows where price has changed
-      const updates = editedData.filter((row, idx) =>
-        row.price !== data[idx].price
-      );
+      const updates = data.filter((row) => {
+        if (!isNumericId(row.id)) return false;
+        const draft = priceDraftRef.current[row.id];
+        return draft !== undefined && String(draft) !== String(row.price);
+      });
       await Promise.all(updates.map(async (row) => {
         const response = await fetch(API_ENDPOINTS.PRODUCT_PRICE(row.id), {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ price: parseFloat(row.price) }),
+          body: JSON.stringify({ price: parseFloat(priceDraftRef.current[row.id]) }),
         });
         if (!response.ok) throw new Error('Failed to update price');
       }));
-      await fetchProducts(); // Refresh data
+      priceDraftRef.current = {};
+      await fetchProducts(false);
       setEditMode(false);
     } catch (error) {
       // Optionally show error
@@ -664,13 +926,12 @@ function TableView({ user }) {
 
   // Handle delete for selected products
   const handleDeleteSelectedProducts = async () => {
-    const selectedIds = Object.keys(rowSelection).filter(key => rowSelection[key]);
-    if (selectedIds.length === 0) return;
+    if (selectionStore.current.ids().length === 0) return;
     setConfirmDeleteSelectedOpen(true);
   };
 
   const confirmDeleteSelectedProducts = async () => {
-    const selectedIds = Object.keys(rowSelection).filter(key => rowSelection[key]);
+    const selectedIds = selectionStore.current.ids();
     setConfirmDeleteSelectedOpen(false);
     setSaving(true);
     try {
@@ -680,8 +941,8 @@ function TableView({ user }) {
         });
         if (!response.ok) throw new Error(`Failed to delete product ${productId}`);
       }));
-      await fetchProducts(); // Refresh data
-      setRowSelection({}); // Clear selection
+      await fetchProducts(false);
+      selectionStore.current.clear();
     } catch (error) {
       console.error('Error deleting products:', error);
     }
@@ -690,13 +951,12 @@ function TableView({ user }) {
 
   // Handle disable for selected products
   const handleDisableSelectedProducts = async () => {
-    const selectedIds = Object.keys(rowSelection).filter(key => rowSelection[key]);
-    if (selectedIds.length === 0) return;
+    if (selectionStore.current.ids().length === 0) return;
     setConfirmDisableOpen(true);
   };
 
   const confirmDisableSelectedProducts = async () => {
-    const selectedIds = Object.keys(rowSelection).filter(key => rowSelection[key]);
+    const selectedIds = selectionStore.current.ids();
     setConfirmDisableOpen(false);
     setSaving(true);
     try {
@@ -723,7 +983,7 @@ function TableView({ user }) {
           selectedIds.includes(String(p.id)) ? { ...p, isDisabled: true } : p
         ),
       );
-      setRowSelection({}); // Clear selection
+      selectionStore.current.clear();
     } catch (error) {
       console.error('Error disabling products:', error);
     }
@@ -732,13 +992,12 @@ function TableView({ user }) {
 
   // Handle enable for selected products
   const handleEnableSelectedProducts = async () => {
-    const selectedIds = Object.keys(rowSelection).filter(key => rowSelection[key]);
-    if (selectedIds.length === 0) return;
+    if (selectionStore.current.ids().length === 0) return;
     setConfirmEnableOpen(true);
   };
 
   const confirmEnableSelectedProducts = async () => {
-    const selectedIds = Object.keys(rowSelection).filter(key => rowSelection[key]);
+    const selectedIds = selectionStore.current.ids();
     setConfirmEnableOpen(false);
     setSaving(true);
     try {
@@ -764,7 +1023,7 @@ function TableView({ user }) {
           selectedIds.includes(String(p.id)) ? { ...p, isDisabled: false } : p
         ),
       );
-      setRowSelection({}); // Clear selection
+      selectionStore.current.clear();
     } catch (error) {
       console.error('Error enabling products:', error);
     }
@@ -1099,7 +1358,7 @@ function TableView({ user }) {
         })
       });
       if (!response.ok) throw new Error('Failed to update product');
-      await fetchProducts(); // Refresh data
+      await fetchProducts(false);
       setEditProductDialogOpen(false);
       setEditingProduct(null);
       setEditProductForm({
@@ -1196,7 +1455,6 @@ function TableView({ user }) {
             
             // Clear pending images
             setPendingNewProductImages([]);
-            fetchProducts();
           } catch (error) {
             console.error('Error uploading pending images:', error);
           }
@@ -1219,8 +1477,7 @@ function TableView({ user }) {
           price: '',
           imageUrls: ['']
         });
-        // Refresh products to ensure UI is in sync
-        await fetchProducts();
+        await fetchProducts(false);
       }
     } catch (error) {
       // Optionally show error
@@ -1230,16 +1487,18 @@ function TableView({ user }) {
   };
 
   const handleEdit = () => {
+    priceDraftRef.current = {};
+    selectionStore.current.clear();
     setEditMode(true);
     setEditField('both');
-    setRowSelection({}); // Clear selection when entering edit mode
   };
 
   const handleCancelEdit = () => {
+    priceDraftRef.current = {};
+    selectionStore.current.clear();
     setEditMode(false);
     setEditField(null);
     setEditedData(data);
-    setRowSelection({}); // Clear selection when exiting edit mode
   };
 
   const handleOpenImageDialog = async (productId, edit = false) => {
@@ -1281,7 +1540,6 @@ function TableView({ user }) {
     setPendingImageFiles([]);
     setUploadError("");
     setUploadSuccess(false);
-    fetchProducts(); // Ensure UI is in sync after all edits
   };
 
   // Resolve current product for image dialog by ID (avoids wrong product when table is filtered/sorted)
@@ -1361,8 +1619,7 @@ function TableView({ user }) {
         setImageDeleteSuccess(true);
         setUploadSuccess(true);
         
-        // Refresh products from backend to get the updated image list
-        await fetchProducts();
+        await fetchProducts(false);
         
         // Update local state to reflect the deletion immediately
         const updatedImageUrls = (product.imageUrls || []).filter((id, idx) => idx !== imgIdx);
@@ -1419,7 +1676,7 @@ function TableView({ user }) {
     // Just refresh the data from backend to ensure UI is in sync
     if (imageIds.length > 0 || pendingImageFiles.length > 0) {
       setImageEditSaveSuccess(true);
-      await fetchProducts();
+      await fetchProducts(false);
       setEditMode(false);
       setEditField(null);
       setImageDialogEditMode(false);
@@ -1540,8 +1797,7 @@ function TableView({ user }) {
         // Also update the product in table
         setData(prev => prev.map(p => p.id === newProductId ? { ...p, imageUrls: [...(p.imageUrls || []), ...uploadedImageIds] } : p));
         setEditedData(prev => prev.map(p => p.id === newProductId ? { ...p, imageUrls: [...(p.imageUrls || []), ...uploadedImageIds] } : p));
-        // Refetch products to ensure UI is in sync
-        fetchProducts();
+        fetchProducts(false);
       } else {
         setAddImageUploadError('Failed to upload images.');
       }
@@ -1570,8 +1826,6 @@ function TableView({ user }) {
       price: '',
       imageUrls: ['']
     });
-    // Refetch products to ensure UI is in sync
-    fetchProducts();
   };
 
   const handleUploadPendingImage = async () => {
@@ -1614,8 +1868,7 @@ function TableView({ user }) {
     if (newImageIds.length > 0) {
       setUploadSuccess(true);
       setPendingImageFiles([]);
-      // Refresh products from backend to get the updated image list
-      await fetchProducts();
+      await fetchProducts(false);
     } else {
       setUploadError('No images were uploaded successfully.');
     }
@@ -1671,8 +1924,30 @@ function TableView({ user }) {
     });
   };
 
+  editProductRef.current = handleEditProduct;
+  openImageRef.current = handleOpenImageDialog;
+
   const columns = useMemo(
     () => [
+      {
+        id: 'select',
+        header: 'Select',
+        Header: () => (
+          <SelectAllBox
+            ids={tableData.map((product) => String(product.id))}
+            store={selectionStore.current}
+          />
+        ),
+        size: 60,
+        enableSorting: false,
+        enableColumnFilter: false,
+        enableColumnActions: false,
+        muiTableHeadCellProps: { align: 'center' },
+        muiTableBodyCellProps: { align: 'center' },
+        Cell: ({ row }) => (
+          <RowSelectBox id={row.original.id} store={selectionStore.current} />
+        ),
+      },
       {
         header: 'S. No.',
         id: 'serial',
@@ -1732,7 +2007,7 @@ function TableView({ user }) {
                     size="small"
                     onClick={(e) => {
                       e.stopPropagation();
-                      handleEditProduct(row.original);
+                      editProductRef.current(row.original);
                     }}
                     disabled={saving || row.original?.isDisabled}
                     sx={{ minWidth: 32, minHeight: 32, p: 0.5 }}
@@ -1801,197 +2076,33 @@ function TableView({ user }) {
           align: 'center',
           sx: { verticalAlign: 'middle' },
         },
-        Cell: ({ row }) => {
-          const isView = !editMode;
-          return (
-            <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', width: '100%' }}>
-              <Tooltip title={isView ? 'View Images' : 'Edit Images'}>
-                <Button
-                  variant="outlined"
-                  size="small"
-                  color={isView ? 'primary' : 'info'}
-                  sx={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    whiteSpace: 'nowrap',
-                    minWidth: 132,
-                    minHeight: 34,
-                    px: 1.5,
-                    py: 0.5,
-                    borderRadius: 2,
-                    textTransform: 'none',
-                    fontWeight: 600,
-                    lineHeight: 1.2,
-                    gap: 0.75,
-                  }}
-                  onClick={() => handleOpenImageDialog(row.original.id, !isView)}
-                  startIcon={isView ? <VisibilityIcon fontSize="small" /> : <EditIcon fontSize="small" />}
-                >
-                  {isView ? 'View Images' : 'Edit Images'}
-                </Button>
-              </Tooltip>
-            </Box>
-          );
-        },
+        Cell: ({ row }) => (
+          <ImageModeCell row={row} openRef={openImageRef} />
+        ),
       },
       {
         accessorKey: 'price',
         header: 'Price (₹)',
-        Cell: ({ cell, row }) =>
-          editMode && (editField === 'price' || editField === 'both') ? (
-            <TextField
-              type="number"
-              size="small"
-              value={editedData[row.index]?.price || ''}
-              onChange={e => {
-                const rowIndex = row.index;
-                const newValue = e.target.value;
-                handlePriceChange(newValue, rowIndex, false);
-              }}
-              onFocus={(e) => {
-                const rowIndex = row.index;
-                const fieldKey = `price_${rowIndex}`;
-                // Select all text when field gets focus (Excel-like behavior)
-                e.target.select();
-                // Reset touched state when field gets focus (unless navigating with arrows)
-                // This allows the field to be cleared when user starts typing
-                if (!priceFieldTouched.current[`navigating_${rowIndex}`]) {
-                  priceFieldTouched.current[fieldKey] = false;
-                }
-                // Clear the navigating flag
-                priceFieldTouched.current[`navigating_${rowIndex}`] = false;
-              }}
-              sx={{ width: 100 }}
-              inputProps={{ min: 0 }}
-              inputRef={el => priceRefs.current[row.index] = el}
-              onKeyDown={e => {
-                const rowIndex = row.index;
-                const fieldKey = `price_${rowIndex}`;
-                
-                if (e.key === 'ArrowDown' && priceRefs.current[row.index + 1]) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  // Mark that we're navigating with arrow key to next field
-                  priceFieldTouched.current[`navigating_${row.index + 1}`] = true;
-                  priceRefs.current[row.index + 1].focus();
-                  setTimeout(() => {
-                    if (priceRefs.current[row.index + 1]) {
-                      priceRefs.current[row.index + 1].select();
-                    }
-                  }, 0);
-                } else if (e.key === 'ArrowUp' && priceRefs.current[row.index - 1]) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  // Mark that we're navigating with arrow key to previous field
-                  priceFieldTouched.current[`navigating_${row.index - 1}`] = true;
-                  priceRefs.current[row.index - 1].focus();
-                  setTimeout(() => {
-                    if (priceRefs.current[row.index - 1]) {
-                      priceRefs.current[row.index - 1].select();
-                    }
-                  }, 0);
-                } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-                  // Prevent table navigation, allow cursor movement in input
-                  e.stopPropagation();
-                } else if (e.key === 'Enter') {
-                  // Move to next field on Enter
-                  e.preventDefault();
-                  if (priceRefs.current[row.index + 1]) {
-                    priceFieldTouched.current[`navigating_${row.index + 1}`] = false;
-                    priceRefs.current[row.index + 1].focus();
-                    setTimeout(() => {
-                      if (priceRefs.current[row.index + 1]) {
-                        priceRefs.current[row.index + 1].select();
-                      }
-                    }, 0);
-                  }
-                } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && /[0-9.]/.test(e.key)) {
-                  // Any number or decimal point - clear field on first keypress (Excel-like behavior)
-                  if (!priceFieldTouched.current[fieldKey]) {
-                    // Mark as touched
-                    priceFieldTouched.current[fieldKey] = true;
-                    // Clear the field on first keypress if it has a value
-                    const currentValue = editedData[rowIndex]?.price || '';
-                    if (currentValue && e.target.selectionStart === 0 && e.target.selectionEnd === currentValue.toString().length) {
-                      // Field is fully selected, clear it
-                      e.preventDefault();
-                      handlePriceChange('', rowIndex, false);
-                      // Insert the new character
-                      setTimeout(() => {
-                        if (priceRefs.current[rowIndex]) {
-                          const input = priceRefs.current[rowIndex];
-                          input.value = e.key;
-                          handlePriceChange(e.key, rowIndex, false);
-                          input.setSelectionRange(1, 1);
-                        }
-                      }, 0);
-                    }
-                    // If field is not fully selected, let normal input behavior happen
-                  }
-                }
-              }}
-            />
-          ) : (
-            cell.getValue()
-          ),
+        Cell: ({ row }) => (
+          <PriceModeCell
+            row={row}
+            priceRefs={priceRefs}
+            draftRef={priceDraftRef}
+            touchedRef={priceFieldTouched}
+          />
+        ),
       },
       {
         id: 'graph',
         header: 'Graph',
         size: 120,
-        Cell: ({ row }) => {
-          const id = row.original.id;
-          const history = (priceHistories[id] || [])
-            .filter(point => point.changedAt)
-            .sort((a, b) => new Date(a.changedAt) - new Date(b.changedAt));
-          const data = history.slice(-10).map(point => ({
-            date: point.changedAt,
-            price: point.price
-          }));
-          const currentPrice = Number(row.original.price);
-          if (!Number.isNaN(currentPrice) && (!data.length || data[data.length - 1].price !== currentPrice)) {
-            data.push({ date: new Date().toISOString(), price: currentPrice });
-          }
-          if (!data.length) {
-            data.push({ date: new Date().toISOString(), price: currentPrice || 0 });
-          }
-          const prices = data.map(point => point.price);
-          const minPrice = Math.min(...prices);
-          const maxPrice = Math.max(...prices);
-          const padding = minPrice === maxPrice ? Math.max(1, Math.abs(minPrice) * 0.08) : (maxPrice - minPrice) * 0.25;
-          let color = '#2E7D32';
-          if (data.length > 1 && data[data.length - 1].price < data[0].price) color = '#D32F2F';
-          return (
-            <Box
-              sx={{ width: 110, height: 40, mx: 'auto', cursor: 'pointer', display: 'flex', alignItems: 'center' }}
-              onClick={() => {
-                navigate(`/analytics/${id}`);
-                setTimeout(() => {
-                  window.dispatchEvent(new Event('focus'));
-                }, 100);
-              }}
-              title="View analytics for this product"
-            >
-              <AreaChart width={110} height={36} data={data} margin={{ top: 4, right: 2, left: 2, bottom: 4 }}>
-                <YAxis hide domain={[minPrice - padding, maxPrice + padding]} />
-                <Area
-                  type="monotone"
-                  dataKey="price"
-                  stroke={color}
-                  fill={color + '33'}
-                  strokeWidth={2}
-                  isAnimationActive={false}
-                  dot={(props) => {
-                    const { cx, cy, index } = props;
-                    if (index !== data.length - 1) return null;
-                    return <circle key={`today-${id}`} cx={cx} cy={cy} r={3.5} fill={color} stroke="#fff" strokeWidth={1} />;
-                  }}
-                />
-              </AreaChart>
-            </Box>
-          );
-        },
+        Cell: ({ row }) => (
+          <MiniPriceGraph
+            id={row.original.id}
+            history={priceHistories[row.original.id]}
+            price={row.original.price}
+          />
+        ),
       },
       {
         id: 'actions',
@@ -2020,7 +2131,7 @@ function TableView({ user }) {
         ),
       },
     ],
-    [editMode, editField, editedData, i18n.language, priceHistories, saving, handleEditProduct]
+    [i18n.language, priceHistories, tableData]
   );
 
   if (loading) {
@@ -2075,6 +2186,7 @@ function TableView({ user }) {
   };
 
   return (
+    <TableEditContext.Provider value={editUi}>
     <Box sx={{ p: 4 }}>
       <Box sx={{
         display: 'flex',
@@ -2226,47 +2338,22 @@ function TableView({ user }) {
         </Box>
       </Box>
       {/* Show action buttons when products are selected in edit mode */}
-      {editMode && Object.keys(rowSelection).filter(key => rowSelection[key]).length > 0 && (
-        <Box sx={{ display: 'flex', justifyContent: 'flex-start', mb: 2, gap: 2, p: 2, bgcolor: 'action.hover', borderRadius: 2 }}>
-          <Typography variant="body1" sx={{ display: 'flex', alignItems: 'center', mr: 2, color: '#000' }}>
-            {Object.keys(rowSelection).filter(key => rowSelection[key]).length} product(s) selected
-          </Typography>
-          <Button
-            variant="contained"
-            color="warning"
-            onClick={handleDisableSelectedProducts}
-            disabled={saving}
-            sx={{ fontWeight: 600, borderRadius: 2 }}
-          >
-            Disable Product
-          </Button>
-          <Button
-            variant="contained"
-            color="success"
-            onClick={handleEnableSelectedProducts}
-            disabled={saving}
-            sx={{ fontWeight: 600, borderRadius: 2 }}
-          >
-            Enable Product
-          </Button>
-          <Button
-            variant="contained"
-            color="error"
-            onClick={handleDeleteSelectedProducts}
-            disabled={saving}
-            sx={{ fontWeight: 600, borderRadius: 2 }}
-          >
-            Delete Product
-          </Button>
-        </Box>
-      )}
+      <SelectionActions
+        editMode={editMode}
+        store={selectionStore.current}
+        saving={saving}
+        onDisable={handleDisableSelectedProducts}
+        onEnable={handleEnableSelectedProducts}
+        onDelete={handleDeleteSelectedProducts}
+      />
       <Box ref={tableWrapRef}>
       <MaterialReactTable
         key={i18n.language}
         columns={columns}
-        data={editMode ? editedData.filter(p => isNumericId(p.id)) : data.filter(p => isNumericId(p.id))}
+        data={tableData}
         enablePagination={false}
-        enableRowSelection={editMode}
+        enableRowSelection={false}
+        memoMode="cells"
         enableColumnPinning
         enableGlobalFilter={true}
         manualFiltering={false}
@@ -2336,20 +2423,19 @@ function TableView({ user }) {
           },
         })}
         getRowId={(row) => row.id.toString()}
-        onRowSelectionChange={setRowSelection}
         filterFns={{
           customGlobalFilter: customGlobalFilterFn,
         }}
         globalFilterFn="customGlobalFilter"
         state={{
-          rowSelection,
           globalFilter,
           showProgressBars: reordering,
+          columnVisibility: { select: editMode },
         }}
         onGlobalFilterChange={setGlobalFilter}
         initialState={{
           density: 'compact',
-          columnPinning: { left: ['mrt-row-select'] },
+          columnPinning: { left: ['select'] },
         }}
         muiTableBodyRowProps={({ row, table }) => {
           const disabled = row?.original?.isDisabled;
@@ -3276,7 +3362,7 @@ function TableView({ user }) {
       <Dialog open={confirmDeleteSelectedOpen} onClose={() => setConfirmDeleteSelectedOpen(false)} PaperProps={{ sx: { borderRadius: '10px', boxShadow: 2 } }}>
         <DialogTitle sx={{ fontWeight: 700, color: 'error.main', fontSize: 22 }}>Confirm Delete</DialogTitle>
         <DialogContent>
-          Are you sure you want to delete {Object.keys(rowSelection).filter(key => rowSelection[key]).length} selected product(s)? This action cannot be undone.
+          Are you sure you want to delete {selectionStore.current.ids().length} selected product(s)? This action cannot be undone.
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setConfirmDeleteSelectedOpen(false)} color="inherit" variant="outlined" sx={{ fontWeight: 600, borderRadius: 1.5, px: 1.5, py: 0.7 }}>
@@ -3292,7 +3378,7 @@ function TableView({ user }) {
       <Dialog open={confirmDisableOpen} onClose={() => setConfirmDisableOpen(false)} PaperProps={{ sx: { borderRadius: '10px', boxShadow: 2 } }}>
         <DialogTitle sx={{ fontWeight: 700, color: 'warning.main', fontSize: 22 }}>Confirm Disable</DialogTitle>
         <DialogContent>
-          Are you sure you want to disable {Object.keys(rowSelection).filter(key => rowSelection[key]).length} selected product(s)? Disabled products will not be visible to customers.
+          Are you sure you want to disable {selectionStore.current.ids().length} selected product(s)? Disabled products will not be visible to customers.
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setConfirmDisableOpen(false)} color="inherit" variant="outlined" sx={{ fontWeight: 600, borderRadius: 1.5, px: 1.5, py: 0.7 }}>
@@ -3308,7 +3394,7 @@ function TableView({ user }) {
       <Dialog open={confirmEnableOpen} onClose={() => setConfirmEnableOpen(false)} PaperProps={{ sx: { borderRadius: '10px', boxShadow: 2 } }}>
         <DialogTitle sx={{ fontWeight: 700, color: 'success.main', fontSize: 22 }}>Confirm Enable</DialogTitle>
         <DialogContent>
-          Are you sure you want to enable {Object.keys(rowSelection).filter(key => rowSelection[key]).length} selected product(s)? Enabled products will be visible to customers.
+          Are you sure you want to enable {selectionStore.current.ids().length} selected product(s)? Enabled products will be visible to customers.
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setConfirmEnableOpen(false)} color="inherit" variant="outlined" sx={{ fontWeight: 600, borderRadius: 1.5, px: 1.5, py: 0.7 }}>
@@ -3369,6 +3455,7 @@ function TableView({ user }) {
       </Dialog>
 
     </Box>
+    </TableEditContext.Provider>
   );
 }
 

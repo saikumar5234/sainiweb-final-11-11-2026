@@ -75,17 +75,7 @@ const PriceAnalytics = () => {
     }
   }, [productId, products]);
 
-  // Auto-refresh when component mounts to ensure latest data
-  useEffect(() => {
-    const autoRefresh = async () => {
-      if (selectedProduct) {
-        await fetchPriceHistory(selectedProduct.id);
-      }
-    };
-    autoRefresh();
-  }, [selectedProduct]);
-
-  // Refresh data when window gains focus (user returns from table view)
+  // Refresh data when the window gains focus after the user leaves this page
   useEffect(() => {
     const handleFocus = async () => {
       if (selectedProduct && !loadingHistory) {
